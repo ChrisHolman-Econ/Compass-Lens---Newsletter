@@ -1,0 +1,93 @@
+# series_map <- c(
+  "us_unrate_nsa"    = "UNRATENSA",  # Use this instead of UNRATE
+  "mi_unrate_nsa"    = "MIURN",      # MIURN is NSA
+  "oakland_unrate"   = "MIOAKL0URN",
+  "washtenaw_unrate" = "MIWASH1URN",
+  "livingston_unrate"= "MILIVI5URN"
+)
+
+# Apply 12-Month Moving Average to all
+clean_data <- clean_data %>%
+  mutate(across(contains("unrate"), 
+                list(ma = ~zoo::rollmean(.x, k = 12, fill = NA, align = "right")),
+                .names = "{.col}_12ma"))
+)
+
+
+
+library(fredr)
+library(tidyverse)
+
+# 1. SETUP
+# Replace with your actual key
+fredr_set_key("YOUR_API_KEY_HERE")
+
+# 2. DEFINE DATA SERIES
+# We organize these into a named vector so the final table is easy to read.
+series_map <- c(
+  # National Metrics
+  "us_unrate"       = "UNRATE",
+  "us_partic"       = "CIVPART",
+  "us_mfg"          = "MANEMP",
+  "us_total_jobs"   = "PAYEMS",
+  "us_quits"        = "JTSQUR",
+  
+  # State Metrics (Michigan)
+  "mi_unrate"       = "MIURN",
+  "mi_partic"       = "LBSSA26",
+  "mi_mfg"          = "MIMFG",
+  "mi_total_jobs"   = "MINA",
+  "midwest_quits"   = "JTS00MWQUR",
+  
+  # County Metrics (Unemployment Rates - NSA)
+  "oakland_unrate"  = "MIOAKL0URN",
+  "washtenaw_unrate"= "MIWASH1URN",
+  "livingston_unrate"= "MILIVI5URN",
+  
+  # County Metrics (Employment Counts - for aggregation)
+  "oakland_emp"     = "LAUCN261250000000005",
+  "washtenaw_emp"   = "LAUCN261610000000005",
+  "livingston_emp"  = "LAUCN260930000000005",
+  
+  # County Metrics (Labor Force - for aggregation)
+  "oakland_lf"      = "MIOAKL0LFN",
+  "washtenaw_lf"    = "MIWASH1LFN",
+  "livingston_lf"   = "MILIVI5LFN"
+)
+
+# 3. PULL DATA
+# Pulling from 2018 to ensure we capture pre-pandemic vs. current trends
+raw_data <- series_map %>%
+  enframe(name = "friendly_name", value = "series_id") %>%
+  mutate(data = map(series_id, ~fredr(series_id = .x, observation_start = as.Date("2018-01-01")))) %>%
+  unnest(data)
+
+# 4. TRANSFORMATION & ANALYSIS
+clean_data <- raw_data %>%
+  select(date, friendly_name, value) %>%
+  pivot_wider(names_from = friendly_name, values_from = value) %>%
+  mutate(
+    # A. Calculate Tri-County Aggregates
+    tri_county_total_emp = oakland_emp + washtenaw_emp + livingston_emp,
+    tri_county_total_lf  = oakland_lf + washtenaw_lf + livingston_lf,
+    tri_county_unrate    = ((tri_county_total_lf - tri_county_total_emp) / tri_county_total_lf) * 100,
+    
+    # B. Calculate Manufacturing Location Quotient (State vs National)
+    mi_mfg_share = mi_mfg / mi_total_jobs,
+    us_mfg_share = us_mfg / us_total_jobs,
+    mfg_lq       = mi_mfg_share / us_mfg_share,
+    
+    # C. Calculate Year-over-Year (YoY) Growth for Tri-County Jobs
+    # Using 12-month lag because county data is Not Seasonally Adjusted
+    tri_county_job_growth_yoy = (tri_county_total_emp / lag(tri_county_total_emp, 12) - 1) * 100
+  )
+
+# 5. PREVIEW RESULTS
+# Look at the most recent 6 months
+clean_data %>% 
+  select(date, us_unrate, mi_unrate, tri_county_unrate, mfg_lq, tri_county_job_growth_yoy) %>%
+  drop_na() %>%
+  tail(6)
+
+
+
